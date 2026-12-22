@@ -1,0 +1,316 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{hyperref}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue!50!black,
+    urlcolor=blue!50!black,
+    pdftitle={Cross-Dataset Style Robustness in Image Classification},
+    pdfauthor={Dewmina Silva Pulle and Sahil Sirajuddin Farooqui}
+}
+
+\setlength{\parskip}{0.6em}
+\setlength{\parindent}{0pt}
+\setlist{nosep}
+\renewcommand{\arraystretch}{1.2}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+\title{\textbf{Cross-Dataset Style Robustness in Image Classification}}
+\author{
+    Dewmina Silva Pulle (101265380) \and
+    Sahil Sirajuddin Farooqui (101284858)
+}
+\date{
+    COMP 4107B Neural Networks (Winter 2026)\\
+    Version 1.0\\
+    March 2026
+}
+
+\begin{document}
+
+\maketitle
+\thispagestyle{empty}
+
+\begin{abstract}
+This project studies whether style-randomized training improves robustness consistently across two different image domains: traffic sign classification on GTSRB and satellite land-use classification on EuroSAT. The project compares three model families, a small CNN, a deeper CNN, and a fine-tuned ResNet-18, under both clean and randomized training regimes. The randomized regime applies deterministic label-preserving style shifts covering geometric, photometric, and sensor-style corruptions, and evaluation uses fixed corruption severities to ensure fair comparison across models and seeds. The project was intentionally reframed after instructor feedback to move away from the heavily explored MNIST setting and toward a stronger cross-domain robustness study. The final analysis reports clean accuracy, mean corruption accuracy, macro F1, robustness drop, ablation results, and qualitative failure cases for both datasets.
+\IfFileExists{report/generated/abstract_addendum.tex}{\input{report/generated/abstract_addendum.tex}}{}
+\end{abstract}
+
+\section{Introduction}
+
+Image classifiers often perform well on in-distribution validation data but degrade when image style changes at test time. These style changes may come from blur, lighting, noise, compression, scale changes, or mild viewpoint shifts rather than semantic changes. In many practical settings, the class label should remain unchanged under these perturbations, but model behavior can still become unstable.
+
+This project evaluates whether style-randomized training produces robustness gains that generalize across two substantially different visual domains. The first domain is traffic sign recognition, where local structure and color cues are important. The second domain is satellite land-use classification, where texture, large-scale spatial patterns, and color distribution matter more. The central goal is not to propose a new architecture, but to test whether the same training strategy improves robustness in a consistent way across both domains.
+
+\subsection{Research Question}
+
+Are robustness gains from style-randomized training consistent across two very different image classification datasets?
+
+\subsection{Hypotheses}
+
+\begin{enumerate}
+    \item Style-randomized training improves mean corruption accuracy on both GTSRB and EuroSAT.
+    \item The magnitude of the gain depends on architecture depth and pretraining.
+    \item Model rankings under clean and corrupted evaluation are at least partly consistent across both datasets.
+\end{enumerate}
+
+\subsection{Contributions}
+
+\begin{enumerate}
+    \item A controlled cross-dataset robustness study on GTSRB and EuroSAT.
+    \item A comparison across three model families: \texttt{small\_cnn}, \texttt{deep\_cnn}, and \texttt{resnet18}.
+    \item A clean versus randomized training comparison with deterministic corruption benchmarks.
+    \item Deep-CNN ablations that isolate geometric, photometric, and sensor-style augmentation groups.
+\end{enumerate}
+
+\section{Related Work and Motivation}
+
+Prior coursework-scale robustness projects often use MNIST or MNIST-like variants because they are fast to train and easy to visualize. However, that setting is already heavily explored, especially for background changes, noise, and simple corruption variants. After instructor feedback, this project pivoted toward a cross-domain setting that better supports novelty through experimental design rather than through a custom architecture.
+
+The motivation behind the final design is straightforward. If style-randomized training only helps in one narrow domain, the conclusion is limited. If the same trend appears for both traffic signs and satellite imagery, then the result is more convincing and more useful. This makes the project stronger scientifically because the central claim depends on consistency across domains rather than a single-dataset improvement.
+
+This framing is aligned with prior robustness work. Hendrycks and Dietterich showed that common corruptions can sharply reduce classification accuracy even when semantics are unchanged, making corruption-based robustness a meaningful target rather than a cosmetic one~\cite{hendrycks2019corruptions}. AugMix later showed that augmentation design can improve corruption robustness without requiring a new backbone architecture~\cite{hendrycks2020augmix}. Domain randomization has also been used more broadly as a way to improve generalization under distribution shift by exposing models to diverse synthetic variation during training~\cite{tobin2017domain}. For the dataset side, GTSRB is a widely used traffic sign benchmark with large real-world variation in sign appearance and capture conditions~\cite{stallkamp2011gtsrb}, while EuroSAT provides a remote-sensing benchmark with very different spatial and texture cues~\cite{helber2019eurosat}. ResNet-18 is used here as the pretrained reference model because residual networks remain a standard and well-understood baseline for transfer learning in image recognition~\cite{he2016resnet}.
+
+\section{Datasets}
+
+\subsection{GTSRB}
+
+GTSRB is a 43-class traffic sign classification dataset. It is a suitable testbed for style robustness because signs are affected by blur, exposure changes, compression, and mild geometric variation while preserving their semantic category.
+
+\subsection{EuroSAT}
+
+EuroSAT is a 10-class satellite land-use dataset. It provides a visually different domain from traffic signs and is useful for testing whether style-robust training transfers to texture-heavy, scene-level classification tasks.
+
+\subsection{Preprocessing}
+
+Both datasets are standardized to \texttt{96 x 96} RGB inputs. Images are converted to tensors and normalized with ImageNet mean and standard deviation. The same base preprocessing is used for validation, test, evaluation, and demo inference to avoid train-test mismatches.
+
+\subsection{Dataset Summary}
+
+\begin{tabularx}{\textwidth}{@{}l c c Y Y@{}}
+\toprule
+Dataset & Classes & Input & Split Strategy & Main Relevance \\
+\midrule
+GTSRB & 43 & \texttt{96 x 96 RGB} & Official train/test split, validation split from train & Object-centric traffic sign classification \\
+EuroSAT & 10 & \texttt{96 x 96 RGB} & Deterministic train/val/test split & Scene-level remote sensing classification \\
+\bottomrule
+\end{tabularx}
+
+\section{Methods}
+
+\subsection{Training Regimes}
+
+The project decouples architecture from training regime:
+
+\begin{itemize}
+    \item \texttt{clean}: standard resized and normalized training images
+    \item \texttt{randomized}: on-the-fly label-preserving style randomization during training
+\end{itemize}
+
+This separation is important because it isolates the effect of the training regime from the effect of model capacity.
+
+\subsection{Style Shift Design}
+
+The randomized training regime applies three corruption groups:
+
+\begin{itemize}
+    \item \texttt{geometric}: mild rotation, translation, and scale changes
+    \item \texttt{photometric}: blur, Gaussian noise, brightness/contrast/saturation changes, hue shifts, and temperature shifts
+    \item \texttt{sensor}: JPEG compression and downsample-upsample degradation
+\end{itemize}
+
+Training-time corruption severity is sampled continuously in the range \texttt{[0.0, 0.8]}. Evaluation uses fixed severities \texttt{\{0.2, 0.4, 0.6, 0.8\}} and cached corruption sets so that every model is tested on the same corrupted inputs.
+
+\subsection{Model Architectures}
+
+\begin{tabularx}{\textwidth}{@{}l Y Y c@{}}
+\toprule
+Model & Architecture Summary & Normalization / Regularization & Approx. Trainable Parameters \\
+\midrule
+\texttt{small\_cnn} & 3 convolution blocks with ReLU and max-pooling, followed by a linear head & Input normalization only & 98,795 \\
+\texttt{deep\_cnn} & 5 convolution blocks with batch normalization, dropout, and global average pooling & Batch norm and dropout & 797,035 \\
+\texttt{resnet18} & Fully fine-tuned ImageNet-pretrained ResNet-18 with replaced classifier layer & Pretrained initialization, standard weight decay & 11,198,571 \\
+\bottomrule
+\end{tabularx}
+
+\subsection{Comparison Logic}
+
+\begin{itemize}
+    \item \texttt{small\_cnn} provides a lightweight baseline with limited representational depth.
+    \item \texttt{deep\_cnn} tests whether a stronger custom architecture is more robust under the same training regime.
+    \item \texttt{resnet18} tests whether pretraining changes the robustness pattern.
+\end{itemize}
+
+\section{Experimental Design}
+
+\subsection{Main Grid}
+
+The main experiment grid is:
+
+\begin{itemize}
+    \item datasets: \texttt{gtsrb}, \texttt{eurosat}
+    \item models: \texttt{small\_cnn}, \texttt{deep\_cnn}, \texttt{resnet18}
+    \item regimes: \texttt{clean}, \texttt{randomized}
+\end{itemize}
+
+This produces 12 main configurations. Each configuration should be run with 3 seeds: \texttt{4107}, \texttt{4108}, and \texttt{4109}.
+
+\subsection{Ablation Study}
+
+To keep scope manageable, ablations are limited to \texttt{deep\_cnn} and run with one seed per dataset. The compared modes are:
+
+\begin{itemize}
+    \item \texttt{geometric}
+    \item \texttt{photometric}
+    \item \texttt{sensor}
+    \item \texttt{full}
+\end{itemize}
+
+\subsection{Metrics}
+
+The main reported metrics are:
+
+\begin{itemize}
+    \item clean accuracy
+    \item corrupted accuracy at each severity
+    \item mean corruption accuracy
+    \item macro F1
+    \item robustness drop = clean accuracy minus mean corruption accuracy
+\end{itemize}
+
+\section{Implementation and Reproducibility}
+
+The project is implemented in PyTorch with a shared training, evaluation, and inference pipeline. The main CLI entrypoints are:
+
+{\ttfamily\small
+\begin{flushleft}
+python -m src.train --dataset \{gtsrb,eurosat\} \\
+\hspace*{1.5em} --model \{small\_cnn,deep\_cnn,resnet18\} \\
+\hspace*{1.5em} --regime \{clean,randomized\} \\
+python -m src.evaluate --dataset \{gtsrb,eurosat\} --checkpoints ... \\
+python -m src.ablation --dataset \{gtsrb,eurosat\} --model deep\_cnn \\
+\hspace*{1.5em} --modes geometric photometric sensor full \\
+python demo/app.py --checkpoints ...
+\end{flushleft}
+}
+
+For reproducibility, use the helper scripts in \texttt{scripts/}:
+
+\begin{itemize}
+    \item \texttt{scripts/run\_main\_experiments.sh}
+    \item \texttt{scripts/run\_evaluations.sh}
+    \item \texttt{scripts/run\_ablations.sh}
+\end{itemize}
+
+The software stack used for the final submission environment is based on the pinned project dependencies: PyTorch 2.10.0, torchvision 0.25.0, NumPy 2.4.3, Matplotlib 3.10.8, Pillow 12.1.1, Gradio 6.9.0, pytest 9.0.2, and seaborn 0.13.2.
+
+GitHub Classroom repository: \url{https://github.com/2026W-COMP4107/project-group-69}
+
+\section{Results}
+\IfFileExists{report/generated/results_section.tex}{
+\input{report/generated/results_section.tex}
+}{
+The results section is generated automatically after the full training grid, evaluation runs, and ablation runs complete. Until then, the report source remains structurally complete but does not contain final quantitative tables.
+}
+
+\section{Discussion}
+
+The discussion section interprets the quantitative tables, ranking summaries, and qualitative examples in terms of the project hypothesis. The main question is whether randomized training improves corruption robustness on both datasets and whether that effect is consistent across model families.
+
+Several interpretation points matter. First, clean accuracy and robustness should be discussed together rather than in isolation, because a method that improves corruption performance by causing a large clean-data collapse is not actually useful. Second, any difference between GTSRB and EuroSAT should be treated as a domain effect rather than automatically as a contradiction. Traffic sign recognition is object-centric and relies heavily on local shape and color cues, whereas EuroSAT is scene-centric and depends more on texture and spatial layout. Third, pretrained ResNet-18 should be discussed separately from the custom CNNs because its representation quality comes partly from external ImageNet supervision.
+
+When the final tables are filled, this section should answer four concrete questions:
+\begin{itemize}
+    \item Did randomized training improve robustness on both datasets?
+    \item Was the gain larger for some architectures than others?
+    \item Did pretraining help clean accuracy, robustness, or both?
+    \item Were the rankings consistent across GTSRB and EuroSAT, or did domain-specific effects appear?
+\end{itemize}
+
+\section{Limitations}
+
+\begin{itemize}
+    \item Only two datasets were studied, so the cross-domain claim is stronger than a single-dataset study but still limited in breadth.
+    \item The corruption design was hand-chosen rather than learned or benchmark-derived from a larger standardized corruption suite.
+    \item Multi-seed training improves credibility, but the overall experiment budget is still constrained by local hardware and deadline limits.
+    \item The live demo covers GTSRB only, so the submission demonstrates one deployment surface rather than both domains.
+    \item Robustness was measured under synthetic style shifts rather than true deployment drift collected from real operating conditions.
+\end{itemize}
+
+\section{Conclusion}
+
+This project is designed to answer a narrow but meaningful question: whether style-randomized training improves robustness consistently across two different image domains. The strength of the project is not a novel neural architecture, but a controlled comparison across datasets, model families, and training regimes. The final conclusion should therefore focus on three points: whether the robustness gains are consistent across GTSRB and EuroSAT, whether those gains depend on model capacity or pretraining, and whether the clean-accuracy cost is small enough to make randomized training worthwhile in practice.
+\IfFileExists{report/generated/conclusion_addendum.tex}{\input{report/generated/conclusion_addendum.tex}}{}
+
+\section{Team Contributions}
+
+\begin{itemize}
+    \item Dewmina Silva Pulle implemented the codebase, including dataset handling, augmentation pipelines, model training, evaluation scripts, qualitative exports, report integration, demo integration, repository management, and experiment execution.
+    \item Sahil Sirajuddin Farooqui contributed to project direction, scope refinement after instructor feedback, discussion of the experimental design, and review of the report and presentation framing.
+\end{itemize}
+
+\section{Reproducibility Appendix}
+
+Include the exact commands used for the final runs. The recommended workflow is:
+
+{\ttfamily\small
+\begin{flushleft}
+./scripts/run\_main\_experiments.sh
+./scripts/run\_evaluations.sh
+./scripts/run\_ablations.sh
+.venv/bin/python -m pytest -q
+\end{flushleft}
+}
+
+The main submission workflow uses three seeds (\texttt{4107}, \texttt{4108}, and \texttt{4109}) for the full dataset-model-regime grid and one seed for the deep-CNN ablations. Any deviations from the default epochs, pretrained settings, or dataset limits should be recorded here in the final PDF if they are used for the submitted results.
+
+\section{References}
+
+\begin{thebibliography}{9}
+
+\bibitem{stallkamp2011gtsrb}
+J.~Stallkamp, M.~Schlipsing, J.~Salmen, and C.~Igel.
+\newblock The German Traffic Sign Recognition Benchmark: A multi-class classification competition.
+\newblock In \emph{Proceedings of the International Joint Conference on Neural Networks (IJCNN)}, 2011.
+
+\bibitem{helber2019eurosat}
+P.~Helber, B.~Bischke, A.~Dengel, and D.~Borth.
+\newblock EuroSAT: A novel dataset and deep learning benchmark for land use and land cover classification.
+\newblock \emph{IEEE Journal of Selected Topics in Applied Earth Observations and Remote Sensing}, 12(7):2217--2226, 2019.
+
+\bibitem{he2016resnet}
+K.~He, X.~Zhang, S.~Ren, and J.~Sun.
+\newblock Deep residual learning for image recognition.
+\newblock In \emph{Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition (CVPR)}, 2016.
+
+\bibitem{hendrycks2019corruptions}
+D.~Hendrycks and T.~Dietterich.
+\newblock Benchmarking neural network robustness to common corruptions and perturbations.
+\newblock In \emph{International Conference on Learning Representations (ICLR)}, 2019.
+
+\bibitem{hendrycks2020augmix}
+D.~Hendrycks, N.~Mu, E.~D. Cubuk, B.~Zoph, J.~Gilmer, and B.~Lakshminarayanan.
+\newblock AugMix: A simple data processing method to improve robustness and uncertainty.
+\newblock In \emph{International Conference on Learning Representations (ICLR)}, 2020.
+
+\bibitem{tobin2017domain}
+J.~Tobin, R.~Fong, A.~Ray, J.~Schneider, W.~Zaremba, and P.~Abbeel.
+\newblock Domain randomization for transferring deep neural networks from simulation to the real world.
+\newblock In \emph{Proceedings of the IEEE/RSJ International Conference on Intelligent Robots and Systems (IROS)}, 2017.
+
+\end{thebibliography}
+
+\end{document}
